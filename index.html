@@ -1,0 +1,239 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tournoi de volley</title><link rel="stylesheet" href="style.css?v=6">
+<h1>Tournoi de volley</h1>
+<nav><a href="#public">Public</a><a href="#equipes">Équipes</a><a href="#arbitre">Arbitre</a><a href="#gestion">Gestion</a><a href="#ecran">Écran</a><a href="match.html">Match seul</a></nav>
+<p id="etat" hidden></p><main id="vue"></main>
+<script src="config.js"></script>
+<script>
+let T = {}, filtre = "", terrain = 1, attente = 0, file = Promise.resolve();
+const codes = {};
+const vue = () => location.hash.slice(1) || "public";
+const nom = i => esc(T.equipes[i]);
+const sets = m => m.sets.map(s => s.join("-")).join(", ");
+const table = (tetes, lignes) => `<div class="table"><table><tr>${tetes.map(t => `<th>${t}</th>`).join("")}</tr>${lignes.map(l => `<tr>${l.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></div>`;
+
+function planning(liste) {
+  return table(["Heure", "Terrain", "Match", "Arbitre", "Score"], liste.map(m =>
+    [m.h, m.t, `${m.f ? m.f + " : " : ""}${nom(m.a)} contre ${nom(m.b)}`, m.arb >= 0 ? nom(m.arb) : "", sets(m) + (m.fini ? "" : m.sets.length ? " (en cours)" : "")]));
+}
+function rang(p, n) {
+    const r = p.map(i => ({ i, j: 0, pts: 0, s: 0, p: 0 }));
+    T.matchs.filter(m => m.fini && m.p === n).forEach(m => {
+      const g = [0, 0]; let diff = 0;
+      m.sets.forEach(([x, y]) => { g[x > y ? 0 : 1]++; diff += x - y; });
+      [m.a, m.b].forEach((eq, k) => {
+        const l = r.find(z => z.i === eq), gagne = g[k] > g[1 - k], serre = g[0] && g[1];
+        l.j++; l.pts += gagne ? (serre ? 2 : 3) : (serre ? 1 : 0);
+        l.s += g[k] - g[1 - k]; l.p += k ? -diff : diff;
+      });
+    });
+    r.sort((a, b) => b.pts - a.pts || b.s - a.s || b.p - a.p);
+    return r;
+}
+function classements() {
+  return T.poules.map((p, n) => `<h2>Poule ${n + 1}</h2>` + table(["Rang", "Équipe", "Joués", "Points", "Diff. sets", "Diff. pts"], rang(p, n).map((l, k) => [k + 1, nom(l.i), l.j, l.pts, l.s, l.p]))).join("");
+}
+function issue(m) {
+  const g = gagnesPar(m), d = g[0] - g[1] || m.sets.reduce((t, [x, y]) => t + x - y, 0);
+  return d > 0 ? [m.a, m.b] : d < 0 ? [m.b, m.a] : null; // [vainqueur, perdant]
+}
+function phaseFinale() {
+  const M = T.matchs || [];
+  if (!M.length || M.some(m => !m.fini)) return alert("Tous les matchs précédents doivent être terminés.");
+  if (M.some(m => m.f === "Finale")) return alert("La finale existe déjà.");
+  const demis = M.filter(m => m.f === "Demi-finale");
+  let affiches;
+  if (demis.length) {
+    const r = demis.map(issue);
+    if (r.includes(null)) return alert("Une demi-finale est à égalité : corrigez son score.");
+    affiches = [["Petite finale", r[0][1], r[1][1]], ["Finale", r[0][0], r[1][0]]];
+  } else {
+    const R = T.poules.map((p, n) => rang(p, n).map(l => ({ ...l })));
+    if (R.length > 4) return alert("Phase finale prévue pour 4 poules au maximum.");
+    if (R.length === 1) {
+      const q = R[0].map(l => l.i);
+      affiches = [...(q.length > 3 ? [["Petite finale", q[2], q[3]]] : []), ["Finale", q[0], q[1]]];
+    } else if (R.length === 2) {
+      affiches = [["Petite finale", R[0][1].i, R[1][1].i], ["Finale", R[0][0].i, R[1][0].i]];
+    } else {
+      const q = R.map(r => r[0].i);
+      if (q.length === 3) q.push(R.map(r => r[1]).sort((a, b) => b.pts / b.j - a.pts / a.j || b.s - a.s || b.p - a.p)[0].i);
+      affiches = [["Demi-finale", q[0], q[3]], ["Demi-finale", q[1], q[2]]];
+    }
+  }
+  const duree = +$("#dur").value, demi = affiches[0][0] === "Demi-finale";
+  let t = Math.max(...M.map(m => +m.h.slice(0, 2) * 60 + +m.h.slice(3))) + duree;
+  const joueurs = affiches.flatMap(x => [x[1], x[2]]), libres = T.equipes.map((_, i) => i).filter(i => !joueurs.includes(i));
+  affiches.forEach(([f, a, b], k) => {
+    const ensemble = demi && T.nbT > 1;
+    const min = t + (ensemble ? 0 : k * duree);
+    M.push({ id: M.length, p: -1, f, a, b, arb: libres.length ? libres[k % libres.length] : -1, t: ensemble ? k + 1 : 1, sets: [], fini: false,
+      h: String(Math.floor(min / 60) % 24).padStart(2, "0") + ":" + String(min % 60).padStart(2, "0") });
+  });
+  publier();
+}
+function supprimerFinales() {
+  if (!confirm("Supprimer la phase finale et ses scores ?")) return;
+  T.matchs = T.matchs.filter(m => !m.f); publier();
+}
+function generer(noms, nbPoules, nbT, debut, duree, gagnants, cible) {
+  const poules = Array.from({ length: nbPoules }, () => []);
+  noms.forEach((_, i) => poules[i % nbPoules].push(i));
+  let reste = [];
+  poules.forEach((p, n) => p.forEach((a, i) => p.slice(i + 1).forEach(b => reste.push({ a, b, p: n }))));
+  const joues = noms.map(() => 0), arbitrages = noms.map(() => 0), matchs = [];
+  const [h, mn] = debut.split(":").map(Number);
+  for (let c = 0; reste.length; c++) {
+    const pris = new Set(), creneau = [];
+    reste.sort((x, y) => joues[x.a] + joues[x.b] - joues[y.a] - joues[y.b]);
+    reste = reste.filter(m => {
+      if (creneau.length >= nbT || pris.has(m.a) || pris.has(m.b)) return true;
+      pris.add(m.a).add(m.b); creneau.push(m); return false;
+    });
+    const t = h * 60 + mn + c * duree;
+    creneau.forEach((m, k) => {
+      const libres = noms.map((_, i) => i).filter(i => !pris.has(i)).sort((x, y) => arbitrages[x] - arbitrages[y]);
+      const arb = libres.length ? libres[0] : -1;
+      if (arb >= 0) { pris.add(arb); arbitrages[arb]++; }
+      joues[m.a]++; joues[m.b]++;
+      matchs.push({ ...m, id: matchs.length, t: k + 1, arb, sets: [], fini: false,
+        h: String(Math.floor(t / 60) % 24).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0") });
+    });
+  }
+  return { version: Date.now(), equipes: noms, poules, matchs, nbT, gagnants, cible, buvette: T.buvette || "" };
+}
+function dessiner() {
+  const v = vue(), el = $("#vue");
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("actif", a.hash === "#" + v));
+  if ((v === "gestion" || v === "arbitre") && !codes[v]) {
+    el.innerHTML = `<p><input type="password" id="code" placeholder="Code d'accès"> <button onclick="entrer()">Entrer</button></p>`;
+    return;
+  }
+  const M = T.matchs || [];
+  if (v === "gestion") return gestion(el);
+  if (!M.length) { el.innerHTML = "<p>Le tournoi n'est pas encore créé.</p>"; return; }
+  if (v === "ecran") ecran(el);
+  else if (v === "public") {
+    const directs = M.filter(m => !m.fini && m.sets.length);
+    const fin = M.find(m => m.f === "Finale" && m.fini), v1 = fin && issue(fin);
+    el.innerHTML = `${v1 ? `<h2>🏆 Vainqueur : ${nom(v1[0])}</h2>` : ""}<h2>En direct</h2>${directs.length ? planning(directs) : "<p>Aucun match en cours.</p>"}${classements()}<h2>Résultats</h2>${planning(M.filter(m => m.fini))}
+      <h2>Buvette</h2>` + table(["Article", "Prix"], (T.buvette || "").split("\n").filter(Boolean).map(l => l.split(";").map(esc)));
+  } else if (v === "equipes") {
+    el.innerHTML = `<p><select onchange="filtre=this.value;dessiner()"><option value="">Toutes les équipes</option>${T.equipes.map((e, i) => `<option value="${i}" ${filtre === String(i) ? "selected" : ""}>${esc(e)}</option>`).join("")}</select></p>`
+      + planning(M.filter(m => filtre === "" || [m.a, m.b, m.arb].includes(+filtre))) + classements();
+  } else arbitre(el);
+}
+// grand écran : un quart ou une moitié par terrain
+function ecran(el) {
+  const cols = T.nbT > 1 ? Math.ceil(Math.sqrt(Math.max(T.nbT, 4))) : 1;
+  const rangs = T.nbT > 2 ? Math.ceil(T.nbT / cols) : 1;
+  el.innerHTML = `<div class="ecran n${T.nbT > 2 ? 4 : T.nbT}" style="grid-template-columns:repeat(${cols},1fr);grid-template-rows:repeat(${rangs},1fr)">${Array.from({ length: T.nbT }, (_, i) => {
+    const m = T.matchs.find(x => x.t === i + 1 && !x.fini);
+    if (!m) return `<section><h3>Terrain ${i + 1}</h3><p>Matchs terminés</p></section>`;
+    const s = m.sets[m.sets.length - 1] || [0, 0];
+    const g = gagnesPar({ sets: m.sets.slice(0, -1) });
+    return `<section><h3>Terrain ${i + 1}, ${m.h}</h3><div class="duo">${[m.a, m.b].map((eq, k) => `<div><h2>${nom(eq)}</h2><b>${s[k]}</b><p>Sets ${g[k]}</p></div>`).join("")}</div>
+      <p>${m.sets.slice(0, -1).map(x => x.join("-")).join("  |  ")}</p></section>`;
+  }).join("")}<footer><button onclick="document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()">Plein écran</button> <a href="#public">Quitter</a></footer></div>`;
+}
+function arbitre(el) {
+  const m = T.matchs.find(x => x.t === terrain && !x.fini);
+  el.innerHTML = `<p><label>Terrain <select onchange="terrain=+this.value;dessiner()">${Array.from({ length: T.nbT }, (_, i) => `<option ${terrain === i + 1 ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label></p>`;
+  if (!m) { el.innerHTML += "<p>Tous les matchs de ce terrain sont terminés.</p>"; return; }
+  const s = m.sets[m.sets.length - 1] || [0, 0];
+  el.innerHTML += `<p>${m.h}, arbitre : ${m.arb >= 0 ? nom(m.arb) : "à désigner"}. Sets terminés et en cours : ${sets(m) || "aucun"}</p>
+  <div class="score">${[0, 1].map(k => `<div><h2>${nom(k ? m.b : m.a)}</h2><button class="pts" onclick="point(${m.id},${k},1)" aria-label="Ajouter un point">${s[k]}</button><br><button onclick="point(${m.id},${k},-1)">−1</button></div>`).join("")}</div>
+  <p><button onclick="finSet(${m.id})">Set suivant</button> <button onclick="terminer(${m.id})">Terminer le match</button></p>`;
+}
+const gagnesPar = m => m.sets.reduce((g, [x, y]) => (x !== y && g[x > y ? 0 : 1]++, g), [0, 0]);
+function point(id, k, d) {
+  const m = T.matchs[id];
+  if (!m.sets.length) m.sets.push([0, 0]);
+  const s = m.sets[m.sets.length - 1];
+  s[k] = Math.max(0, s[k] + d); sauverScore(m);
+}
+function finSet(id) {
+  const m = T.matchs[id], s = m.sets[m.sets.length - 1];
+  if (!s) return;
+  if (T.fixe && !m.f ? m.sets.length >= 2 : Math.max(...gagnesPar(m)) >= (m.f ? 2 : T.gagnants)) return alert("Match fini : utilisez « Terminer le match ».");
+  m.sets.push([0, 0]); sauverScore(m);
+}
+function terminer(id) {
+  const m = T.matchs[id];
+  if ((T.fixe && !m.f ? m.sets.length < 2 : Math.max(...gagnesPar(m)) < (m.f ? 2 : T.gagnants)) && !confirm("Le nombre de sets prévu n'est pas atteint. Terminer quand même ?")) return;
+  if (!m.sets.length) return;
+  m.fini = true; sauverScore(m);
+}
+function sauver(corps) {
+  attente++;
+  const copie = JSON.parse(JSON.stringify(corps));
+  file = file.then(() => envoyer(copie)).then(() => alerte(""))
+    .catch(e => alerte("Non enregistré : " + e.message)).finally(() => attente--);
+}
+function sauverScore(m) {
+  dessiner();
+  sauver({ action: "score", code: codes.arbitre, version: T.version, id: m.id, sets: m.sets, fini: m.fini });
+}
+function gestion(el) {
+  el.innerHTML = `<h2>Créer le planning</h2><p>Une équipe par ligne.</p><textarea id="noms" rows="8">${esc((T.equipes || []).join("\n"))}</textarea>
+  <label>Poules <input type="number" id="np" value="${T.poules?.length || 2}" min="1"></label><label>Terrains <input type="number" id="nt" value="${T.nbT || 2}" min="1"></label>
+  <label>Début <input type="time" id="deb" value="09:00"></label><label>Minutes par match <input type="number" id="dur" value="20" min="5"></label>
+  <label>Format <select id="fmt">${[["2f", "2 sets (égalité possible)"], ["2", "2 sets gagnants (3e si 1-1)"], ["1", "1 seul set"]].map(([v, t]) => `<option value="${v}" ${v === (T.fixe || !T.gagnants ? "2f" : String(T.gagnants)) ? "selected" : ""}>${t}</option>`).join("")}</select></label><label>Points par set <input type="number" id="pc" value="${T.cible || 11}" min="5"></label>
+  <p><button onclick="creer()">Créer le planning</button> <button onclick="renommer()">Renommer les équipes</button> <button onclick="changerFormat()">Changer le format sans effacer les scores</button></p>
+  <h2>Phase finale</h2><p><button onclick="phaseFinale()">Créer la phase finale</button> <button onclick="supprimerFinales()">Supprimer la phase finale</button></p>
+  <h2>Buvette</h2><p>Un article par ligne : Café ; 1 €</p><textarea id="buv" rows="5">${esc(T.buvette || "")}</textarea><button onclick="T.buvette=$('#buv').value;publier()">Enregistrer les prix</button>
+  <h2>Matchs</h2>` + table(["N°", "Heure", "Terrain", "Match", "Score"], (T.matchs || []).map(m =>
+    [m.id + 1, `<input type="time" value="${m.h}" onchange="modifier(${m.id},'h',this.value)">`, `<input type="number" value="${m.t}" min="1" max="${T.nbT}" onchange="modifier(${m.id},'t',+this.value)">`,
+     `${m.f ? m.f + " : " : ""}${nom(m.a)} contre ${nom(m.b)}`, `<input value="${sets(m)}" placeholder="11-8, 9-11" onchange="modifier(${m.id},'sets',this.value)">`]));
+}
+const publier = () => { sauver({ action: "tournoi", code: codes.gestion, etat: T }); dessiner(); };
+const lignes = () => $("#noms").value.split("\n").map(x => x.trim()).filter(Boolean);
+function creer() {
+  const n = lignes(), np = +$("#np").value;
+  if (n.length < 2 * np) return alert("Il faut au moins 2 équipes par poule.");
+  if (T.matchs?.length && !confirm("Remplacer le planning et effacer les scores ?")) return;
+  T = generer(n, np, +$("#nt").value, $("#deb").value, +$("#dur").value, $("#fmt").value === "1" ? 1 : 2, +$("#pc").value);
+  T.fixe = $("#fmt").value === "2f";
+  publier();
+}
+function changerFormat() {
+  if (!T.matchs?.length) return alert("Créez d'abord le planning.");
+  const f = $("#fmt").value;
+  T.gagnants = f === "1" ? 1 : 2; T.fixe = f === "2f"; T.cible = +$("#pc").value;
+  publier(); alert("Format enregistré.");
+}
+function renommer() {
+  if (lignes().length !== T.equipes?.length) return alert("Gardez le même nombre de lignes.");
+  T.equipes = lignes(); publier();
+}
+function modifier(id, champ, val) {
+  const m = T.matchs[id];
+  if (champ === "sets") {
+    m.sets = (val.match(/\d+\s*-\s*\d+/g) || []).map(s => s.split("-").map(Number));
+    m.fini = m.sets.length > 0;
+  } else m[champ] = val;
+  publier();
+}
+async function entrer() {
+  const code = $("#code").value, v = vue();
+  try {
+    const r = await envoyer({ action: "test", code });
+    if (v === "gestion" && !r.admin) throw new Error("Code gestionnaire requis");
+    codes[v] = code; alerte(""); dessiner();
+  } catch (e) { alerte(e.message); }
+}
+async function actualiser() {
+  if (!API || attente) return;
+  try {
+    const d = await lire("tournoi");
+    if (attente) return;
+    const change = JSON.stringify(d) !== JSON.stringify(T);
+    T = d;
+    if (change && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && vue() !== "gestion") dessiner();
+  } catch (e) { alerte("Connexion perdue, nouvel essai."); }
+}
+onhashchange = dessiner;
+actualiser().then(dessiner);
+setInterval(actualiser, 10000);
+setInterval(() => vue() === "ecran" && actualiser(), 4000);
+</script></html>
